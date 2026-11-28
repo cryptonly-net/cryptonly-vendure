@@ -18,17 +18,6 @@ import { isPublicHttpsUrl } from './utils';
  * - Receives signed invoice webhooks at `/payments/cryptonly/:channelToken/:paymentMethodId`.
  * - Cancels open invoices when an order goes back from `ArrangingPayment`.
  *
- * @example
- * ```ts
- * import { CryptonlyPlugin } from '@cryptonly/vendure-plugin-cryptonly';
- *
- * export const config: VendureConfig = {
- *     plugins: [
- *         CryptonlyPlugin.init({ host: 'https://api.my-shop.com' }),
- *     ],
- * };
- * ```
- *
  * @category Plugin
  */
 @VendurePlugin({
@@ -57,12 +46,31 @@ import { isPublicHttpsUrl } from './utils';
     compatibility: '^3.8.0',
 })
 export class CryptonlyPlugin {
+    /** @internal */
     static options: CryptonlyPluginOptions;
 
     /**
      * @description
      * Configures the plugin. Throws when `host` is not a public `https://` origin, because
      * Cryptonly could not deliver webhooks to it.
+     *
+     * @example
+     * ```ts
+     * import { DefaultEncryptionStrategy, VendureConfig } from '@vendure/core';
+     * import { CryptonlyPlugin } from '@cryptonly/vendure-plugin-cryptonly';
+     *
+     * export const config: VendureConfig = {
+     *     systemOptions: {
+     *         encryptionStrategy: new DefaultEncryptionStrategy({ secret: process.env.VENDURE_ENCRYPTION_KEY }),
+     *     },
+     *     plugins: [
+     *         CryptonlyPlugin.init({
+     *             host: 'https://api.my-shop.com',
+     *             encryptSecrets: true,
+     *         }),
+     *     ],
+     * };
+     * ```
      */
     static init(options: CryptonlyPluginOptions): Type<CryptonlyPlugin> {
         const host = (options?.host || '').trim().replace(/\/+$/, '');

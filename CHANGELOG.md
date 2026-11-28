@@ -1,11 +1,15 @@
 # Changelog
 
-## 1.0.1
+## 1.0.2 (2026-11-28)
+
+- Documentation comments follow the Vendure Hub conventions. No code changes.
+
+## 1.0.1 (2026-11-28)
 
 - One **Return URL** replaces the Return, Success and Failed URL settings. It is used for every outcome. If you set Success URL or Failed URL, enter your return page as the Return URL after upgrading.
 - Removed the `apiUrl` plugin option.
 
-## 1.0.0
+## 1.0.0 (2026-11-28)
 
 - First release: Cryptonly hosted checkout for Vendure 3.8+.
 - `cryptonly` payment method handler, configured per channel in the Dashboard.
