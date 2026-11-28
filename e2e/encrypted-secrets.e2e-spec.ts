@@ -23,7 +23,6 @@ import { CryptonlyPlugin } from '../src';
 import { initialData } from './fixtures/initial-data';
 import { ACTIVE_CHANNEL, ADD_PAYMENT, ADMIN_ORDER, CREATE_PAYMENT_METHOD } from './graphql';
 import {
-    API_BASE,
     API_KEY,
     checkoutToArrangingPayment,
     internalId,
@@ -32,15 +31,13 @@ import {
     mockGetInvoice,
     sendWebhook,
     SIGNING_KEY,
-    useApiBase,
 } from './helpers';
 
 registerInitializer('sqljs', new SqljsInitializer(path.join(__dirname, '__data__')));
 
 const PORT = 3106;
-const API_URL = 'https://cryptonly-mock.example.com/merchant-api';
 
-describe('Cryptonly plugin with encrypted secrets and a custom API URL', () => {
+describe('Cryptonly plugin with encrypted secrets', () => {
     let server: TestServer;
     let adminClient: SimpleGraphQLClient;
     let shopClient: SimpleGraphQLClient;
@@ -48,7 +45,6 @@ describe('Cryptonly plugin with encrypted secrets and a custom API URL', () => {
     let paymentMethodId: string;
 
     beforeAll(async () => {
-        useApiBase(API_URL);
         nock.disableNetConnect();
         nock.enableNetConnect(host => host.startsWith('localhost') || host.startsWith('127.0.0.1'));
 
@@ -58,13 +54,7 @@ describe('Cryptonly plugin with encrypted secrets and a custom API URL', () => {
             systemOptions: {
                 encryptionStrategy: new DefaultEncryptionStrategy({ secret: 'e2e-'.repeat(10) }),
             },
-            plugins: [
-                CryptonlyPlugin.init({
-                    host: 'https://shop.example.com',
-                    encryptSecrets: true,
-                    apiUrl: API_URL,
-                }),
-            ],
+            plugins: [CryptonlyPlugin.init({ host: 'https://shop.example.com', encryptSecrets: true })],
         });
         ({ server, adminClient, shopClient } = createTestEnvironment(config));
         await server.init({
@@ -100,7 +90,6 @@ describe('Cryptonly plugin with encrypted secrets and a custom API URL', () => {
     });
 
     afterAll(async () => {
-        useApiBase(API_BASE);
         nock.enableNetConnect();
         await server?.destroy();
     });
@@ -118,7 +107,7 @@ describe('Cryptonly plugin with encrypted secrets and a custom API URL', () => {
 
     it('uses the decrypted credentials for invoices and webhooks', async () => {
         await checkoutToArrangingPayment(shopClient);
-        // the mock only matches the plain API key, on the custom API URL
+        // the mock only matches the plain API key in the request header
         const created = mockCreateInvoice();
         const { addPaymentToOrder } = await shopClient.query(ADD_PAYMENT, {
             input: { method: 'cryptonly', metadata: {} },

@@ -75,7 +75,6 @@ export class CryptonlyService {
         return new Cryptonly({
             apiKey: args.apiKey,
             sandbox: Boolean(args.sandbox),
-            baseUrl: this.options.apiUrl || undefined,
         });
     }
 
@@ -115,6 +114,7 @@ export class CryptonlyService {
             );
         }
 
+        const returnUrl = fillUrlTemplate(args.returnUrl, order.code);
         let invoice: Invoice & { paymentPageUrl: string };
         try {
             invoice = await this.client(args).invoice.create({
@@ -124,9 +124,10 @@ export class CryptonlyService {
                 number: order.code,
                 description: `Order ${order.code}`,
                 webhookUrl: buildWebhookUrl(this.options.host, ctx.channel.token, method.id),
-                returnUrl: fillUrlTemplate(args.returnUrl, order.code),
-                successUrl: fillUrlTemplate(args.successUrl, order.code),
-                failedUrl: fillUrlTemplate(args.failedUrl, order.code),
+                // One storefront page handles every outcome.
+                returnUrl,
+                successUrl: returnUrl,
+                failedUrl: returnUrl,
                 expiresInMinutes: args.expiresInMinutes,
                 customPayload: buildCustomPayload({
                     orderCode: order.code,
@@ -471,8 +472,6 @@ function normalizeArgs(args: Partial<CryptonlyHandlerArgs>): CryptonlyMethodArgs
         sandbox: args.sandbox === true,
         expiresInMinutes: Number.isFinite(expires) && expires > 0 ? expires : undefined,
         returnUrl: args.returnUrl || undefined,
-        successUrl: args.successUrl || undefined,
-        failedUrl: args.failedUrl || undefined,
     };
 }
 

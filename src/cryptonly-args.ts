@@ -40,23 +40,7 @@ export const cryptonlyArgs = {
         required: false,
         label: en('Return URL'),
         description: en(
-            'Where the payment page sends a customer who leaves without paying. {orderCode} is replaced with the order code.',
-        ),
-    },
-    successUrl: {
-        type: 'string',
-        required: false,
-        label: en('Success URL'),
-        description: en(
-            'Where the payment page sends the customer after a successful payment. Supports {orderCode}.',
-        ),
-    },
-    failedUrl: {
-        type: 'string',
-        required: false,
-        label: en('Failed URL'),
-        description: en(
-            'Where the payment page sends the customer after a failed payment. Supports {orderCode}.',
+            'Storefront page the customer returns to from the payment page, whatever the outcome. {orderCode} is replaced with the order code.',
         ),
     },
 } satisfies ConfigArgs;

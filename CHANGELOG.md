@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- One **Return URL** replaces the Return, Success and Failed URL settings. It is used for every outcome. If you set Success URL or Failed URL, enter your return page as the Return URL after upgrading.
+- Removed the `apiUrl` plugin option.
+
 ## 1.0.0
 
 - First release: Cryptonly hosted checkout for Vendure 3.8+.

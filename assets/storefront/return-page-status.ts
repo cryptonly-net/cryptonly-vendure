@@ -1,7 +1,7 @@
 /**
  * Storefront example: the page the customer returns to from the Cryptonly payment page.
  *
- * Point the payment method's Return, Success and Failed URLs at it, for example
+ * Point the payment method's Return URL at it, for example
  * `https://shop.example.com/checkout/cryptonly/{orderCode}`, and poll this function every few
  * seconds. The order is placed by the payment webhook, so the page waits for it.
  */
