@@ -9,11 +9,15 @@ import { CryptonlyService } from './cryptonly.service';
 let cryptonlyService: CryptonlyService;
 
 /**
+ * @description
  * A PaymentMethodHandler whose args can also be read outside of its payment callbacks, for
  * example by the webhook controller. When secrets are encrypted, the args stored on the
- * PaymentMethod are ciphertext and must be read through {@link resolveArgs}.
+ * PaymentMethod are ciphertext and must be read through `resolveArgs`.
+ *
+ * @category Plugin
  */
 export class CryptonlyPaymentMethodHandler<T extends ConfigArgs> extends PaymentMethodHandler<T> {
+    /** @internal */
     resolveArgs(args: ConfigArg[]): ConfigArgValues<T> {
         return this.argsArrayToHash(args);
     }

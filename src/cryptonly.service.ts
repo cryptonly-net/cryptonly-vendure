@@ -57,7 +57,7 @@ export interface WebhookResult {
  * Creates, settles and cancels Cryptonly invoices for Vendure payments and processes the
  * invoice webhooks. Exported by {@link CryptonlyPlugin} for custom payment flows.
  *
- * @category Plugin
+ * @category Services
  */
 @Injectable()
 export class CryptonlyService {
@@ -70,7 +70,10 @@ export class CryptonlyService {
         private readonly requestContextService: RequestContextService,
     ) {}
 
-    /** Returns an API client for the given payment method args. */
+    /**
+     * @description
+     * Returns a Cryptonly API client for the given payment method args.
+     */
     client(args: Pick<CryptonlyMethodArgs, 'apiKey' | 'sandbox'>): Cryptonly {
         return new Cryptonly({
             apiKey: args.apiKey,
@@ -78,6 +81,7 @@ export class CryptonlyService {
         });
     }
 
+    /** @internal Called by the payment method handler. */
     async createPayment(
         ctx: RequestContext,
         order: Order,
@@ -160,6 +164,8 @@ export class CryptonlyService {
     /**
      * Settles a payment only when Cryptonly confirms the invoice is paid, so a manual "Settle"
      * in the Dashboard cannot mark an unpaid invoice as settled.
+     *
+     * @internal Called by the payment method handler.
      */
     async settlePayment(
         ctx: RequestContext,
@@ -185,6 +191,8 @@ export class CryptonlyService {
     /**
      * Cancels the invoice of a pending payment. A payment whose invoice has already received
      * funds is not cancelled.
+     *
+     * @internal Called by the payment method handler.
      */
     async cancelPayment(
         ctx: RequestContext,
@@ -220,8 +228,10 @@ export class CryptonlyService {
     }
 
     /**
+     * @description
      * Cancels the pending Cryptonly payments of an order, so that a new checkout attempt starts
-     * with a fresh invoice for the current order total.
+     * with a fresh invoice for the current order total. The plugin calls this when an order
+     * leaves `ArrangingPayment` unpaid.
      */
     async cancelOpenPayments(ctx: RequestContext, orderId: ID): Promise<void> {
         const payments = await this.orderService.getOrderPayments(ctx, orderId);
@@ -243,7 +253,7 @@ export class CryptonlyService {
         }
     }
 
-    /** Verifies and processes one webhook delivery. */
+    /** @internal Called by the webhook controller. */
     async handleWebhook(
         channelToken: string,
         paymentMethodId: string,

@@ -2,7 +2,12 @@ export const loggerCtx = 'CryptonlyPlugin';
 
 export const CRYPTONLY_PLUGIN_OPTIONS = Symbol('CRYPTONLY_PLUGIN_OPTIONS');
 
-/** Code of the payment method handler, as shown in the Dashboard. */
+/**
+ * @description
+ * Code of the Cryptonly payment method handler, as shown in the Dashboard.
+ *
+ * @category Plugin
+ */
 export const CRYPTONLY_HANDLER_CODE = 'cryptonly';
 
 /** Route prefix of the webhook endpoint. */
