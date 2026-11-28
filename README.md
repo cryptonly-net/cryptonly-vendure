@@ -67,7 +67,6 @@ The plugin adds no database columns, so no migration is needed.
 | Option           | Description                                                                                                                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `host`           | **Required.** Public `https://` origin of the Vendure server, for example `https://api.my-shop.com`.                                                                     |
-| `apiUrl`         | Overrides the Cryptonly merchant API URL, for example to test against a mock server. Leave unset in production. |
 | `encryptSecrets` | Encrypt the credentials at rest. Requires an `EncryptionStrategy` with a key, as in the example above. Vendure refuses to start if this is on and no key is configured. Default `false`. |
 
 ## Create the payment method
@@ -81,7 +80,7 @@ In the Dashboard, open **Settings → Payment methods → New**, choose the **Cr
 | Webhook signing key                      | Signing key from the same account's Security settings.                                                    |
 | Sandbox mode                             | On for sandbox keys.                                                                                      |
 | Invoice lifetime                         | Optional, 15 to 43200 minutes.                                                                            |
-| Return URL / Success URL / Failed URL    | Pages on your storefront. `{orderCode}` is replaced with the order code, for example `https://shop.example.com/checkout/cryptonly/{orderCode}`. |
+| Return URL                               | Your storefront's return page, used for every outcome. `{orderCode}` is replaced with the order code, for example `https://shop.example.com/checkout/cryptonly/{orderCode}`. |
 
 The API key needs these scopes: `invoices.create`, `invoices.list` and `invoices.cancel`.
 
@@ -124,7 +123,7 @@ const payment = addPaymentToOrder.payments.find(p => p.method === 'cryptonly' &&
 window.location.assign(payment.metadata.public.paymentPageUrl);
 ```
 
-Return page (`/checkout/cryptonly/[orderCode]`): poll the Shop API until the order is paid.
+Return page (the payment method's Return URL, e.g. `/checkout/cryptonly/[orderCode]`): Cryptonly sends the customer here whether they paid, cancelled or the invoice expired. Poll the Shop API until the order is paid.
 
 - `activeOrder.code === orderCode` and the state is `ArrangingPayment`: payment is pending. Show a "waiting for confirmation" message and, optionally, a link back to `paymentPageUrl`.
 - `activeOrder.code === orderCode` and the state is `AddingItems`: the invoice was cancelled or expired. Send the customer back to checkout.
@@ -148,14 +147,6 @@ The plugin sets this URL on every invoice, so there is nothing to configure in C
 - `401` for a bad signature
 - `404` for an unknown channel or payment method
 - `5xx` when Cryptonly should retry
-
-## Development
-
-```bash
-npm install
-npm test        # typecheck, unit tests, and e2e tests against an in-memory Vendure server
-npm run build
-```
 
 ## Support
 

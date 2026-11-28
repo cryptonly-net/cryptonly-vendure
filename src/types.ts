@@ -27,13 +27,6 @@ export interface CryptonlyPluginOptions {
      * @default false
      */
     encryptSecrets?: boolean;
-    /**
-     * @description
-     * Overrides the Cryptonly merchant API URL for every payment method, for example to run
-     * against a mock server in tests. When set, the `sandbox` switch of a payment method has no
-     * effect. Leave unset in production.
-     */
-    apiUrl?: string;
 }
 
 /** Payment method args after they have been read from the PaymentMethod. */
@@ -43,8 +36,6 @@ export interface CryptonlyMethodArgs {
     sandbox: boolean;
     expiresInMinutes?: number;
     returnUrl?: string;
-    successUrl?: string;
-    failedUrl?: string;
 }
 
 /** Links an invoice back to the Vendure payment that created it. */

@@ -13,15 +13,6 @@ import {
 } from './graphql';
 
 export const API_BASE = 'https://sandbox-api-merchant.cryptonly.net';
-let apiOrigin = API_BASE;
-let apiPrefix = '';
-
-/** Points the API mocks at another base URL, e.g. one passed as the plugin's `apiUrl`. */
-export function useApiBase(url: string) {
-    const parsed = new URL(url);
-    apiOrigin = parsed.origin;
-    apiPrefix = parsed.pathname.replace(/\/+$/, '');
-}
 export const API_KEY = 'test-api-key';
 export const SIGNING_KEY = 'a'.repeat(64);
 
@@ -52,8 +43,8 @@ let invoiceCounter = 0;
 export function mockCreateInvoice(): { id: string; body: () => CreateInvoiceApiKeyRequest } {
     const id = `inv_${++invoiceCounter}`;
     let received: CreateInvoiceApiKeyRequest | undefined;
-    nock(apiOrigin)
-        .post(`${apiPrefix}/invoice`, body => {
+    nock(API_BASE)
+        .post('/invoice', body => {
             received = body as CreateInvoiceApiKeyRequest;
             return true;
         })
@@ -76,15 +67,15 @@ export function mockCreateInvoice(): { id: string; body: () => CreateInvoiceApiK
 
 /** Mocks `GET /invoice?id=` returning the invoice with the given status. */
 export function mockGetInvoice(id: string, status: InvoiceStatus | string, times = 1) {
-    return nock(apiOrigin)
-        .get(`${apiPrefix}/invoice`)
+    return nock(API_BASE)
+        .get('/invoice')
         .query({ id })
         .times(times)
         .reply(200, () => ({ data: setStatus(id, status) }));
 }
 
 export function mockCancelInvoice(id: string) {
-    return nock(apiOrigin).post(`${apiPrefix}/invoice/cancel`).query({ id }).reply(204);
+    return nock(API_BASE).post('/invoice/cancel').query({ id }).reply(204);
 }
 
 export function setStatus(id: string, status: InvoiceStatus | string): Invoice {

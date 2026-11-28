@@ -113,8 +113,7 @@ describe('Cryptonly plugin', () => {
                         { name: 'webhookSigningKey', value: SIGNING_KEY },
                         { name: 'sandbox', value: 'true' },
                         { name: 'expiresInMinutes', value: '60' },
-                        { name: 'successUrl', value: `${HOST}/order/{orderCode}?status=success` },
-                        { name: 'returnUrl', value: `${HOST}/checkout` },
+                        { name: 'returnUrl', value: `${HOST}/order/{orderCode}` },
                     ],
                 },
                 translations: [{ languageCode: LanguageCode.en, name: 'Crypto (Cryptonly)' }],
@@ -156,9 +155,10 @@ describe('Cryptonly plugin', () => {
             expect(body.number).toBe(order.code);
             expect(body.orderId).toMatch(new RegExp(`^${order.code}-[0-9a-z]+$`));
             expect(body.webhookUrl).toBe(`${HOST}/payments/cryptonly/${channelToken}/${paymentMethodId}`);
-            expect(body.successUrl).toBe(`${HOST}/order/${order.code}?status=success`);
-            expect(body.returnUrl).toBe(`${HOST}/checkout`);
-            expect(body.failedUrl).toBeUndefined();
+            // one return page for every outcome
+            expect(body.returnUrl).toBe(`${HOST}/order/${order.code}`);
+            expect(body.successUrl).toBe(body.returnUrl);
+            expect(body.failedUrl).toBe(body.returnUrl);
             expect(body.expiresInMinutes).toBe(60);
             expect(JSON.parse(body.customPayload!)).toEqual({
                 orderCode: order.code,
