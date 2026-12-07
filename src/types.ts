@@ -24,6 +24,8 @@ export interface CryptonlyPluginOptions {
      * `systemOptions.encryptionStrategy: new DefaultEncryptionStrategy({ secret: process.env.VENDURE_ENCRYPTION_KEY })`.
      * Vendure refuses to start when this is enabled without one.
      *
+     * Needs Vendure 3.8 or later; on older versions the plugin refuses to start with this option.
+     *
      * @default false
      */
     encryptSecrets?: boolean;

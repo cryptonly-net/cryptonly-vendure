@@ -22,14 +22,14 @@ Customers pay on a secure Cryptonly page and return to your store. You keep pric
 - **Standard Vendure flow**: works with the stock `addPaymentToOrder` mutation. No custom GraphQL is needed.
 - **Signed webhooks**: every webhook is verified against your signing key, and the invoice status is confirmed with the Cryptonly API before an order is placed.
 - **Multi-channel**: each channel has its own payment method and keys.
-- **Encrypted credentials**: keys can be stored encrypted at rest (Vendure 3.8 secrets).
+- **Encrypted credentials**: keys can be stored encrypted at rest (Vendure 3.8+).
 - **Sandbox mode**: test the full flow before going live.
 - **0.5% per transaction**, with no setup fee and no monthly fee.
 
 ## Requirements
 
-- Vendure 3.8+
-- Node.js 22.12+
+- Vendure 3.0+ (encrypted credentials need 3.8+)
+- Node.js 20+
 - A [Cryptonly merchant account](https://merchant.cryptonly.net/)
 - A public `https://` URL for your Vendure server, so Cryptonly can deliver webhooks. For local development, use a tunnel such as ngrok.
 
@@ -67,7 +67,7 @@ The plugin adds no database columns, so no migration is needed.
 | Option           | Description                                                                                                                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `host`           | **Required.** Public `https://` origin of the Vendure server, for example `https://api.my-shop.com`.                                                                     |
-| `encryptSecrets` | Encrypt the credentials at rest. Requires an `EncryptionStrategy` with a key, as in the example above. Vendure refuses to start if this is on and no key is configured. Default `false`. |
+| `encryptSecrets` | Encrypt the credentials at rest. Needs Vendure 3.8+ and an `EncryptionStrategy` with a key, as in the example above. Without a key Vendure refuses to start; on Vendure below 3.8 the plugin does. Default `false`. |
 
 ## Create the payment method
 

@@ -145,6 +145,15 @@ export function invoiceSnapshot(invoice: Invoice): Record<string, unknown> {
     return snapshot;
 }
 
+/**
+ * Vendure added encrypted (`secret`) config args in 3.8, together with
+ * `systemOptions.encryptionStrategy`. Older versions ignore the flag, which would leave the
+ * credentials in plain text while the config says they are encrypted.
+ */
+export function supportsSecretArgs(systemOptions: object): boolean {
+    return 'encryptionStrategy' in systemOptions;
+}
+
 export function errorMessage(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
 }

@@ -7,7 +7,7 @@ import { cryptonlyPaymentMethodHandler, setCryptonlySecretsEncrypted } from './c
 import { CryptonlyService } from './cryptonly.service';
 import { rawBodyMiddleware } from './raw-body.middleware';
 import type { CryptonlyPluginOptions } from './types';
-import { isPublicHttpsUrl } from './utils';
+import { isPublicHttpsUrl, supportsSecretArgs } from './utils';
 
 /**
  * @description
@@ -32,7 +32,14 @@ import { isPublicHttpsUrl } from './utils';
         if (!CryptonlyPlugin.options) {
             throw new Error('CryptonlyPlugin: call CryptonlyPlugin.init({ host }) in your Vendure config.');
         }
-        setCryptonlySecretsEncrypted(CryptonlyPlugin.options.encryptSecrets === true);
+        const encryptSecrets = CryptonlyPlugin.options.encryptSecrets === true;
+        if (encryptSecrets && !supportsSecretArgs(config.systemOptions)) {
+            throw new Error(
+                'CryptonlyPlugin: `encryptSecrets` requires Vendure 3.8.0 or later. ' +
+                    'Upgrade Vendure, or remove the option to store the credentials unencrypted.',
+            );
+        }
+        setCryptonlySecretsEncrypted(encryptSecrets);
         config.paymentOptions.paymentMethodHandlers.push(cryptonlyPaymentMethodHandler);
         (config.orderOptions.process ??= []).push(cryptonlyOrderProcess);
         (config.paymentOptions.process ??= []).push(cryptonlyPaymentProcess);
@@ -43,7 +50,7 @@ import { isPublicHttpsUrl } from './utils';
         });
         return config;
     },
-    compatibility: '^3.8.0',
+    compatibility: '^3.0.0',
 })
 export class CryptonlyPlugin {
     /** @internal */
