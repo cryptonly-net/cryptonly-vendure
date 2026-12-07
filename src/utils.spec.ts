@@ -11,6 +11,7 @@ import {
     isPublicHttpsUrl,
     normalizeCurrencyCode,
     parseCustomPayload,
+    supportsSecretArgs,
     toMajorUnits,
 } from './utils';
 
@@ -120,6 +121,14 @@ describe('invoiceOutcome', () => {
         [InvoiceStatus.PROCESSING, 'pending'],
         ['something_new', 'pending'],
     ])('%s → %s', (status, outcome) => expect(invoiceOutcome(status)).toBe(outcome));
+});
+
+describe('supportsSecretArgs', () => {
+    it('detects the encryption strategy Vendure 3.8 added', () => {
+        expect(supportsSecretArgs({ encryptionStrategy: {} })).toBe(true);
+        expect(supportsSecretArgs({ encryptionStrategy: undefined })).toBe(true);
+        expect(supportsSecretArgs({ healthChecks: [] })).toBe(false);
+    });
 });
 
 describe('CryptonlyPlugin.init', () => {
