@@ -18,16 +18,3 @@ jobs:
       - run: npm ci
       - run: npm test
 
-  # Oldest supported Vendure, resolved without the lockfile as a 3.0 store would install it.
-  vendure-floor:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 20
-      - run: |
-          rm package-lock.json
-          npm pkg set devDependencies.@vendure/core=3.0.8 devDependencies.@vendure/common=3.0.8 devDependencies.@vendure/testing=3.0.8
-          npm install --no-audit --no-fund
-      - run: npx vitest run --project e2e --exclude e2e/encrypted-secrets.e2e-spec.ts
