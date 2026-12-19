@@ -152,6 +152,14 @@ export const CREATE_PAYMENT_METHOD = gql`
     }
 `;
 
+export const UPDATE_PAYMENT_METHOD = gql`
+    mutation UpdatePaymentMethod($input: UpdatePaymentMethodInput!) {
+        updatePaymentMethod(input: $input) {
+            id
+        }
+    }
+`;
+
 export const SETTLE_PAYMENT = gql`
     mutation SettlePayment($id: ID!) {
         settlePayment(id: $id) {

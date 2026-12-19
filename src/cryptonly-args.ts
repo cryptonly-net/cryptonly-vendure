@@ -3,6 +3,12 @@ import { LanguageCode } from '@vendure/core';
 
 const en = (value: string) => [{ languageCode: LanguageCode.en, value }];
 
+/**
+ * Value of the `commissionPaidBy` arg that leaves the choice to the Cryptonly account. Not an
+ * empty string: the Dashboard's select cannot show an option with an empty value.
+ */
+export const COMMISSION_PAID_BY_ACCOUNT = 'account';
+
 /** Args of the Cryptonly payment method, configured per Payment Method in the Dashboard. */
 export const cryptonlyArgs = {
     apiKey: {
@@ -42,6 +48,23 @@ export const cryptonlyArgs = {
         description: en(
             'Storefront page the customer returns to from the payment page, whatever the outcome. {orderCode} is replaced with the order code.',
         ),
+    },
+    commissionPaidBy: {
+        type: 'string',
+        required: false,
+        defaultValue: COMMISSION_PAID_BY_ACCOUNT,
+        label: en('Processing fee paid by'),
+        description: en(
+            'Who pays the Cryptonly processing fee. The customer pays it on top of the order total; the merchant has it taken from the payment.',
+        ),
+        ui: {
+            component: 'select-form-input',
+            options: [
+                { value: COMMISSION_PAID_BY_ACCOUNT, label: en('As set in the Cryptonly account') },
+                { value: 'merchant', label: en('Merchant') },
+                { value: 'customer', label: en('Customer') },
+            ],
+        },
     },
 } satisfies ConfigArgs;
 

@@ -30,7 +30,8 @@ export class CryptonlyPaymentMethodHandler<T extends ConfigArgs> extends Payment
  *
  * Adding a payment with this method creates a Cryptonly invoice and records a payment in the
  * `Created` state. Its public metadata contains `paymentPageUrl`, where the storefront redirects
- * the customer. The payment is settled when Cryptonly reports the invoice as paid.
+ * the customer, and the invoice `status` and `due`. The payment is settled when Cryptonly
+ * reports the invoice as paid.
  *
  * @category Plugin
  */

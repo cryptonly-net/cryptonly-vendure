@@ -13,6 +13,7 @@ import path from 'path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { CryptonlyPlugin } from '../src';
+import { toMajorUnits } from '../src/utils';
 import { initialData } from './fixtures/initial-data';
 import {
     ACTIVE_CHANNEL,
@@ -22,27 +23,43 @@ import {
     CANCEL_PAYMENT,
     CREATE_PAYMENT_METHOD,
     SETTLE_PAYMENT,
+    UPDATE_PAYMENT_METHOD,
 } from './graphql';
 import {
     API_BASE,
     API_KEY,
+    apiError,
     checkoutToArrangingPayment,
+    fullPayment,
     internalId,
     invoices,
     mockCancelInvoice,
+    mockCancelRefused,
     mockCreateInvoice,
     mockGetInvoice,
     sendWebhook,
-    setStatus,
+    shortPayment,
     SIGNING_KEY,
+    signV2,
     TestOrder,
     transitionTo,
+    updateInvoice,
+    WebhookOptions,
 } from './helpers';
 
 registerInitializer('sqljs', new SqljsInitializer(path.join(__dirname, '__data__')));
 
 const PORT = 3105;
 const HOST = 'https://shop.example.com';
+
+const methodArgs = (commissionPaidBy = 'account') => [
+    { name: 'apiKey', value: API_KEY },
+    { name: 'webhookSigningKey', value: SIGNING_KEY },
+    { name: 'sandbox', value: 'true' },
+    { name: 'expiresInMinutes', value: '60' },
+    { name: 'returnUrl', value: `${HOST}/order/{orderCode}` },
+    { name: 'commissionPaidBy', value: commissionPaidBy },
+];
 
 describe('Cryptonly plugin', () => {
     let server: TestServer;
@@ -53,13 +70,16 @@ describe('Cryptonly plugin', () => {
 
     const webhook = (
         invoiceId: string,
-        extra: { signature?: string | null; token?: string; methodId?: string } = {},
+        extra: Partial<Pick<WebhookOptions, 'signature' | 'event' | 'test' | 'v1' | 'rawBody'>> & {
+            token?: string;
+            methodId?: string;
+        } = {},
     ) =>
         sendWebhook(invoices.get(invoiceId)!, {
+            ...extra,
             port: PORT,
             channelToken: extra.token ?? channelToken,
             paymentMethodId: extra.methodId ?? paymentMethodId,
-            signature: extra.signature,
         });
 
     const adminOrder = async (id: string): Promise<TestOrder> => {
@@ -81,6 +101,11 @@ describe('Cryptonly plugin', () => {
         const order: TestOrder = await payWithCryptonly();
         return { order, invoiceId: created.id, body: created.body };
     };
+
+    const setCommissionPaidBy = (value: string) =>
+        adminClient.query(UPDATE_PAYMENT_METHOD, {
+            input: { id: paymentMethodId, handler: { code: 'cryptonly', arguments: methodArgs(value) } },
+        });
 
     beforeAll(async () => {
         nock.disableNetConnect();
@@ -106,16 +131,7 @@ describe('Cryptonly plugin', () => {
             input: {
                 code: 'cryptonly',
                 enabled: true,
-                handler: {
-                    code: 'cryptonly',
-                    arguments: [
-                        { name: 'apiKey', value: API_KEY },
-                        { name: 'webhookSigningKey', value: SIGNING_KEY },
-                        { name: 'sandbox', value: 'true' },
-                        { name: 'expiresInMinutes', value: '60' },
-                        { name: 'returnUrl', value: `${HOST}/order/{orderCode}` },
-                    ],
-                },
+                handler: { code: 'cryptonly', arguments: methodArgs() },
                 translations: [{ languageCode: LanguageCode.en, name: 'Crypto (Cryptonly)' }],
             },
         });
@@ -150,30 +166,47 @@ describe('Cryptonly plugin', () => {
             expect(payment.amount).toBe(order.totalWithTax);
 
             const body = started.body();
-            expect(body.amount).toBe(order.totalWithTax / 100);
-            expect(body.fiatCurrencyCode).toBe(order.currencyCode);
+            expect(body.amount).toBe(toMajorUnits(order.totalWithTax, 2));
+            expect(Number(body.amount)).toBe(order.totalWithTax / 100);
+            expect(body.currency).toBe(order.currencyCode);
             expect(body.number).toBe(order.code);
-            expect(body.orderId).toMatch(new RegExp(`^${order.code}-[0-9a-z]+$`));
-            expect(body.webhookUrl).toBe(`${HOST}/payments/cryptonly/${channelToken}/${paymentMethodId}`);
-            // one return page for every outcome
-            expect(body.returnUrl).toBe(`${HOST}/order/${order.code}`);
-            expect(body.successUrl).toBe(body.returnUrl);
-            expect(body.failedUrl).toBe(body.returnUrl);
+            expect(body.description).toBe(`Order ${order.code}`);
+            expect(body.reference).toMatch(new RegExp(`^${order.code}-[0-9a-z]+$`));
+            expect(body.urls).toEqual({
+                webhook: `${HOST}/payments/cryptonly/${channelToken}/${paymentMethodId}`,
+                // one return page for every outcome
+                return: `${HOST}/order/${order.code}`,
+                success: `${HOST}/order/${order.code}`,
+                failure: `${HOST}/order/${order.code}`,
+            });
             expect(body.expiresInMinutes).toBe(60);
-            expect(JSON.parse(body.customPayload!)).toEqual({
-                orderCode: order.code,
-                channelToken,
-                paymentMethodId,
+            expect(body.metadata).toEqual({ orderCode: order.code, channelToken, paymentMethodId });
+            // left to the Cryptonly account
+            expect(body).not.toHaveProperty('commissionPaidBy');
+
+            // the Shop API shows only the public part; the Admin API has all of it
+            expect((await adminOrder(order.id)).payments[0].metadata).toMatchObject({
+                invoiceId,
+                reference: body.reference,
+                status: 'created',
+                amount: body.amount,
+                currency: order.currencyCode,
+                due: body.amount,
+                sandbox: true,
+                payments: [],
             });
         });
 
         it('exposes only public metadata to the Shop API', async () => {
             const { activeOrder } = await shopClient.query(ACTIVE_ORDER);
+            const invoice = invoices.get(invoiceId)!;
             expect(activeOrder.payments[0].metadata).toEqual({
                 public: {
                     paymentPageUrl: `https://sandbox-payments.cryptonly.net/invoice/token_${invoiceId}`,
                     invoiceId,
-                    expiresAt: invoices.get(invoiceId)!.expiresAt,
+                    expiresAt: invoice.expiresAt,
+                    due: invoice.amount,
+                    status: 'created',
                 },
             });
         });
@@ -184,12 +217,28 @@ describe('Cryptonly plugin', () => {
             expect(result.paymentErrorMessage).toMatch(/already has an open Cryptonly invoice/);
         });
 
-        it('rejects webhooks with a missing or wrong signature', async () => {
-            setStatus(invoiceId, 'paid');
-            expect((await webhook(invoiceId, { signature: null })).status).toBe(401);
-            expect((await webhook(invoiceId, { signature: 'ab'.repeat(32) })).status).toBe(401);
+        it('rejects webhooks with a missing, wrong or expired signature', async () => {
+            updateInvoice(invoiceId, 'paid');
+            const body = JSON.stringify({ id: 'evt_x', event: 'invoice.statusChanged', apiVersion: 2 });
+            const stale = signV2(body, SIGNING_KEY, Math.floor(Date.now() / 1000) - 3600);
+            for (const extra of [
+                { signature: null },
+                { signature: `t=${Math.floor(Date.now() / 1000)},v1=${'ab'.repeat(32)}` },
+                { signature: signV2(body, 'b'.repeat(64)), rawBody: body },
+                { signature: stale, rawBody: body },
+            ]) {
+                const res = await webhook(invoiceId, extra);
+                expect(res.status).toBe(400);
+                expect(await res.text()).toBe('Invalid signature');
+            }
             const current = await adminOrder(order.id);
             expect(current.payments.find(p => p.transactionId === invoiceId)?.state).toBe('Created');
+        });
+
+        it('rejects a signed body that is not JSON', async () => {
+            const res = await webhook(invoiceId, { rawBody: 'not json' });
+            expect(res.status).toBe(400);
+            expect(await res.text()).toBe('Invalid body');
         });
 
         it('rejects webhooks for an unknown channel or payment method', async () => {
@@ -197,9 +246,31 @@ describe('Cryptonly plugin', () => {
             expect((await webhook(invoiceId, { methodId: '999' })).status).toBe(404);
         });
 
+        it('answers the dashboard test webhook without touching the order', async () => {
+            // no API call is mocked: the test event is not looked up
+            const res = await webhook(invoiceId, { test: true });
+            expect(res.status).toBe(200);
+            const current = await adminOrder(order.id);
+            expect(current.payments[0].state).toBe('Created');
+        });
+
+        it('ignores an API v1 webhook', async () => {
+            const res = await webhook(invoiceId, { v1: true });
+            expect(res.status).toBe(200);
+            expect(await res.text()).toBe('Ignored');
+            const current = await adminOrder(order.id);
+            expect(current.payments[0].state).toBe('Created');
+        });
+
+        it('ignores other event types', async () => {
+            const res = await webhook(invoiceId, { event: 'withdrawal.statusChanged' });
+            expect(res.status).toBe(200);
+            expect(await res.text()).toBe('Ignored');
+        });
+
         it('does not settle when the API says the invoice is not paid', async () => {
             // the signed webhook says paid, the live invoice is still being processed
-            setStatus(invoiceId, 'paid');
+            updateInvoice(invoiceId, 'paid');
             const live = mockGetInvoice(invoiceId, 'processing');
             const res = await webhook(invoiceId);
             expect(res.status).toBe(200);
@@ -208,8 +279,23 @@ describe('Cryptonly plugin', () => {
             const current = await adminOrder(order.id);
             const payment = current.payments.find(p => p.transactionId === invoiceId)!;
             expect(payment.state).toBe('Created');
-            expect(payment.metadata.invoiceStatus).toBe('processing');
+            expect(payment.metadata.status).toBe('processing');
             expect(current.state).toBe('ArrangingPayment');
+        });
+
+        it('ignores an invoice that belongs to another payment method', async () => {
+            const invoice = invoices.get(invoiceId)!;
+            mockGetInvoice(invoiceId, {
+                status: 'paid',
+                metadata: { ...invoice.metadata, paymentMethodId: '42' },
+            });
+            const res = await webhook(invoiceId);
+            expect(res.status).toBe(200);
+            expect(await res.text()).toBe('Ignored');
+            updateInvoice(invoiceId, { status: 'processing', metadata: invoice.metadata });
+
+            const current = await adminOrder(order.id);
+            expect(current.payments[0].state).toBe('Created');
         });
 
         it('refuses a manual settle while the invoice is unpaid', async () => {
@@ -225,14 +311,19 @@ describe('Cryptonly plugin', () => {
 
         it('settles the payment when the invoice is paid', async () => {
             // one lookup by the webhook, one by settlePayment
-            mockGetInvoice(invoiceId, 'paid', 2);
+            mockGetInvoice(invoiceId, fullPayment(invoiceId), 2);
             const res = await webhook(invoiceId);
             expect(res.status).toBe(200);
 
             const current = await adminOrder(order.id);
             const payment = current.payments.find(p => p.transactionId === invoiceId)!;
             expect(payment.state).toBe('Settled');
-            expect(payment.metadata.invoiceStatus).toBe('paid');
+            expect(payment.metadata.status).toBe('paid');
+            expect(payment.metadata.due).toBe('0');
+            expect(payment.metadata.payments).toEqual([
+                expect.objectContaining({ asset: 'USDT', network: 'tron', status: 'completed' }),
+            ]);
+            expect(payment.metadata.public.status).toBe('paid');
             expect(current.state).toBe('PaymentSettled');
         });
 
@@ -252,7 +343,7 @@ describe('Cryptonly plugin', () => {
         expect((await webhook(invoiceId)).status).toBe(200);
         const current = await adminOrder(order.id);
         expect(current.state).toBe('PaymentSettled');
-        expect(current.payments[0].metadata.invoiceStatus).toBe('overpaid');
+        expect(current.payments[0].metadata.status).toBe('overpaid');
     });
 
     it.each(['cancelled', 'expired', 'failed'])(
@@ -265,7 +356,7 @@ describe('Cryptonly plugin', () => {
             const current = await adminOrder(order.id);
             expect(current.state).toBe('AddingItems');
             expect(current.payments[0].state).toBe('Declined');
-            expect(current.payments[0].metadata.invoiceStatus).toBe(status);
+            expect(current.payments[0].metadata.status).toBe(status);
 
             // the customer can try again and gets a new invoice for the full amount
             await transitionTo(shopClient, 'ArrangingPayment');
@@ -275,19 +366,93 @@ describe('Cryptonly plugin', () => {
             const open = retried.payments.find(p => p.state === 'Created')!;
             expect(open.transactionId).toBe(retry.id);
             expect(open.amount).toBe(retried.totalWithTax);
-            expect(retry.body().orderId).not.toBe(invoices.get(invoiceId)!.orderId);
+            expect(retry.body().reference).not.toBe(invoices.get(invoiceId)!.reference);
         },
     );
 
-    it('flags a partially paid invoice for review without settling it', async () => {
+    it('flags a short payment that can no longer be completed for review without settling it', async () => {
         const { order, invoiceId } = await startPayment();
-        mockGetInvoice(invoiceId, 'partially_paid');
+        mockGetInvoice(invoiceId, { ...shortPayment(invoiceId, '1.00'), status: 'partially_paid' });
         expect((await webhook(invoiceId)).status).toBe(200);
         const current = await adminOrder(order.id);
         expect(current.state).toBe('ArrangingPayment');
         expect(current.payments[0].state).toBe('Created');
         expect(current.payments[0].metadata.needsReview).toBe(true);
         expect(current.payments[0].metadata.reviewReason).toBe('Invoice partially_paid');
+    });
+
+    describe('short payment the customer completes', () => {
+        let order: TestOrder;
+        let invoiceId: string;
+
+        it('keeps the payment pending while the rest is due', async () => {
+            ({ order, invoiceId } = await startPayment());
+            mockGetInvoice(invoiceId, shortPayment(invoiceId, '1.00'));
+            expect((await webhook(invoiceId)).status).toBe(200);
+
+            const current = await adminOrder(order.id);
+            expect(current.state).toBe('ArrangingPayment');
+            const [payment] = current.payments;
+            expect(payment.state).toBe('Created');
+            expect(payment.metadata.status).toBe('partially_paid_waiting');
+            expect(payment.metadata.paid).toBe('1.00');
+            expect(payment.metadata.needsReview).toBeUndefined();
+
+            // the storefront sees what is left and where to pay it
+            const { activeOrder } = await shopClient.query(ACTIVE_ORDER);
+            expect(activeOrder.payments[0].metadata.public).toMatchObject({
+                status: 'partially_paid_waiting',
+                due: invoices.get(invoiceId)!.due,
+                paymentPageUrl: invoices.get(invoiceId)!.urls.payment,
+            });
+        });
+
+        it('does not cancel the invoice when the order goes back to AddingItems', async () => {
+            // only the lookup is mocked: a cancel call would fail the test
+            mockGetInvoice(invoiceId, 'partially_paid_waiting');
+            const reopened = await transitionTo(shopClient, 'AddingItems');
+            expect(reopened.state).toBe('AddingItems');
+
+            const current = await adminOrder(order.id);
+            expect(current.payments[0].state).toBe('Created');
+            expect(current.payments[0].metadata.invoiceClosed).toBeUndefined();
+        });
+
+        it('refuses an admin cancel', async () => {
+            mockGetInvoice(invoiceId, 'partially_paid_waiting');
+            const { cancelPayment } = await adminClient.query(CANCEL_PAYMENT, { id: order.payments[0].id });
+            expect(cancelPayment.errorCode).toBe('CANCEL_PAYMENT_ERROR');
+            expect(cancelPayment.paymentErrorMessage).toMatch(
+                /partially_paid_waiting and has received funds/,
+            );
+            expect((await adminOrder(order.id)).payments[0].state).toBe('Created');
+        });
+
+        it('settles the payment and places the order once the rest is paid', async () => {
+            mockGetInvoice(invoiceId, fullPayment(invoiceId), 2);
+            expect((await webhook(invoiceId)).status).toBe(200);
+
+            const current = await adminOrder(order.id);
+            expect(current.payments[0].state).toBe('Settled');
+            expect(current.payments[0].metadata.payments).toHaveLength(2);
+            expect(current.state).toBe('PaymentSettled');
+        });
+    });
+
+    describe('fee payer', () => {
+        afterAll(async () => {
+            await setCommissionPaidBy('account');
+        });
+
+        it.each(['customer', 'merchant'])(
+            'sends commissionPaidBy %s when the method sets it',
+            async value => {
+                await setCommissionPaidBy(value);
+                const { order, body } = await startPayment();
+                expect(body().commissionPaidBy).toBe(value);
+                expect((await adminOrder(order.id)).payments[0].metadata.commissionPaidBy).toBe(value);
+            },
+        );
     });
 
     describe('leaving checkout', () => {
@@ -304,6 +469,7 @@ describe('Cryptonly plugin', () => {
             const current = await adminOrder(order.id);
             expect(current.payments[0].state).toBe('Cancelled');
             expect(current.payments[0].metadata.invoiceClosed).toBe(true);
+            expect(current.payments[0].metadata.status).toBe('cancelled');
         });
 
         it('flags a payment that is paid after it was cancelled', async () => {
@@ -341,13 +507,26 @@ describe('Cryptonly plugin', () => {
             const current = await adminOrder(order.id);
             expect(current.payments[0].state).toBe('Created');
         });
+
+        it('keeps the payment when Cryptonly refuses the cancel', async () => {
+            const { order, invoiceId } = await startPayment();
+            // a payment arrives between the lookup and the cancel
+            mockGetInvoice(invoiceId, 'created');
+            mockCancelRefused(invoiceId);
+            mockGetInvoice(invoiceId, shortPayment(invoiceId, '1.00'));
+            const { cancelPayment } = await adminClient.query(CANCEL_PAYMENT, { id: order.payments[0].id });
+            expect(cancelPayment.errorCode).toBe('CANCEL_PAYMENT_ERROR');
+            expect(cancelPayment.paymentErrorMessage).toMatch(/has received funds/);
+            const current = await adminOrder(order.id);
+            expect(current.payments[0].state).toBe('Created');
+            expect(current.payments[0].metadata.invoiceClosed).toBeUndefined();
+            expect(current.payments[0].metadata.status).toBe('partially_paid_waiting');
+        });
     });
 
     it('reports API errors to the storefront', async () => {
         await checkoutToArrangingPayment(shopClient);
-        nock(API_BASE)
-            .post('/invoice')
-            .reply(401, { message: 'Invalid API key', exceptionCode: 'exceptions.auth.invalidApiKey' });
+        nock(API_BASE).post('/v2/invoices').reply(401, apiError('auth.invalidApiKey', 'Invalid API key'));
         const result = await payWithCryptonly();
         expect(result.errorCode).toBe('PAYMENT_FAILED_ERROR');
         expect(result.paymentErrorMessage).toMatch(/^Cryptonly: .*Invalid API key/);
@@ -355,18 +534,18 @@ describe('Cryptonly plugin', () => {
 
     it('returns 503 so Cryptonly retries when the invoice lookup fails', async () => {
         const { invoiceId } = await startPayment();
-        nock(API_BASE).get('/invoice').query({ id: invoiceId }).reply(502, 'Bad gateway');
+        // the first attempt and the client's one retry
+        nock(API_BASE).get(`/v2/invoices/${invoiceId}`).times(2).reply(502, 'Bad gateway');
         expect((await webhook(invoiceId)).status).toBe(503);
     });
 
-    it('ignores other event types', async () => {
+    it('ignores an invoice the API does not know', async () => {
         const { invoiceId } = await startPayment();
-        const res = await sendWebhook(invoices.get(invoiceId)!, {
-            port: PORT,
-            channelToken,
-            paymentMethodId,
-            event: 'withdrawal.statusChanged',
-        });
+        nock(API_BASE)
+            .get(`/v2/invoices/${invoiceId}`)
+            .reply(404, apiError('invoice.notFound', 'Invoice not found'));
+        const res = await webhook(invoiceId);
         expect(res.status).toBe(200);
+        expect(await res.text()).toBe('Ignored');
     });
 });

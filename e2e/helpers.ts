@@ -1,4 +1,4 @@
-import type { CreateInvoiceApiKeyRequest, Invoice, InvoiceStatus } from '@cryptonly/sdk';
+import type { CreateInvoiceParams, Invoice, InvoiceStatus, Payment } from '@cryptonly/sdk';
 import { SimpleGraphQLClient } from '@vendure/testing';
 import { createHmac } from 'crypto';
 import nock from 'nock';
@@ -36,19 +36,27 @@ export interface TestOrder {
 /** Invoices created through the mocked API, by id. */
 export const invoices = new Map<string, Invoice>();
 let invoiceCounter = 0;
+let eventCounter = 0;
+
+/** Invoice ids are UUIDs in API v2. */
+function nextInvoiceId(): string {
+    return `00000000-0000-4000-8000-${String(++invoiceCounter).padStart(12, '0')}`;
+}
 
 /**
- * Mocks one `POST /invoice` and returns the request body it received once the call is made.
+ * Mocks one `POST /v2/invoices` and returns the request body it received once the call is made.
  */
-export function mockCreateInvoice(): { id: string; body: () => CreateInvoiceApiKeyRequest } {
-    const id = `inv_${++invoiceCounter}`;
-    let received: CreateInvoiceApiKeyRequest | undefined;
+export function mockCreateInvoice(): { id: string; body: () => CreateInvoiceParams } {
+    const id = nextInvoiceId();
+    let received: CreateInvoiceParams | undefined;
     nock(API_BASE)
-        .post('/invoice', body => {
-            received = body as CreateInvoiceApiKeyRequest;
+        .post('/v2/invoices', body => {
+            received = body as CreateInvoiceParams;
             return true;
         })
-        .matchHeader('x-tenant-api-key', API_KEY)
+        .matchHeader('authorization', `Bearer ${API_KEY}`)
+        .matchHeader('x-cryptonly-plugin-name', 'vendure')
+        .matchHeader('x-cryptonly-plugin-version', '2.0.0')
         .reply(201, () => {
             const invoice = makeInvoice(id, received!);
             invoices.set(id, invoice);
@@ -58,55 +66,140 @@ export function mockCreateInvoice(): { id: string; body: () => CreateInvoiceApiK
         id,
         body: () => {
             if (!received) {
-                throw new Error(`POST /invoice for ${id} was not called`);
+                throw new Error(`POST /v2/invoices for ${id} was not called`);
             }
             return received;
         },
     };
 }
 
-/** Mocks `GET /invoice?id=` returning the invoice with the given status. */
-export function mockGetInvoice(id: string, status: InvoiceStatus | string, times = 1) {
+/**
+ * Mocks `GET /v2/invoices/:id` returning the invoice with the given status, or with the given
+ * changes.
+ */
+export function mockGetInvoice(id: string, change: InvoiceStatus | string | Partial<Invoice>, times = 1) {
     return nock(API_BASE)
-        .get('/invoice')
-        .query({ id })
+        .get(`/v2/invoices/${id}`)
+        .matchHeader('authorization', `Bearer ${API_KEY}`)
         .times(times)
-        .reply(200, () => ({ data: setStatus(id, status) }));
+        .reply(200, () => ({ data: updateInvoice(id, change) }));
 }
 
+/** Mocks `POST /v2/invoices/:id/cancel` accepting the cancel. */
 export function mockCancelInvoice(id: string) {
-    return nock(API_BASE).post('/invoice/cancel').query({ id }).reply(204);
+    return nock(API_BASE)
+        .post(`/v2/invoices/${id}/cancel`)
+        .reply(200, () => ({ data: updateInvoice(id, 'cancelled') }));
 }
 
-export function setStatus(id: string, status: InvoiceStatus | string): Invoice {
+/** Mocks `POST /v2/invoices/:id/cancel` refusing it: a payment arrived. */
+export function mockCancelRefused(id: string) {
+    return nock(API_BASE)
+        .post(`/v2/invoices/${id}/cancel`)
+        .reply(409, apiError('invoice.cannotCancel', 'The invoice is no longer waiting for a payment.'));
+}
+
+export function apiError(code: string, message: string) {
+    return { error: { code, message, requestId: 'req_test' } };
+}
+
+/** Sets the status of a mocked invoice, or applies other changes to it. */
+export function updateInvoice(id: string, change: InvoiceStatus | string | Partial<Invoice>): Invoice {
     const invoice = invoices.get(id);
     if (!invoice) {
         throw new Error(`Unknown invoice ${id}`);
     }
-    const updated = { ...invoice, status: status as InvoiceStatus };
+    const patch = typeof change === 'string' ? { status: change as InvoiceStatus } : change;
+    const updated = { ...invoice, ...patch, updatedAt: new Date().toISOString() };
     invoices.set(id, updated);
     return updated;
 }
 
-function makeInvoice(id: string, body: CreateInvoiceApiKeyRequest): Invoice {
+/** The changes of a short payment: `paid` of the amount arrived, the rest is due. */
+export function shortPayment(id: string, paid: string): Partial<Invoice> {
+    const invoice = invoices.get(id)!;
+    const due = (Number(invoice.amount) - Number(paid)).toFixed(2);
+    return {
+        status: 'partially_paid_waiting',
+        paid,
+        due,
+        payments: [testPayment(paid, invoice.currency)],
+    };
+}
+
+/** The changes of an invoice paid in full. */
+export function fullPayment(id: string): Partial<Invoice> {
+    const invoice = invoices.get(id)!;
+    return {
+        status: 'paid',
+        paid: invoice.amount,
+        due: '0',
+        paidAt: new Date().toISOString(),
+        payments: [testPayment(invoice.amount, invoice.currency), ...invoice.payments],
+    };
+}
+
+function testPayment(value: string, currency: string): Payment {
+    const hash = createHmac('sha256', 'tx').update(String(++eventCounter)).digest('hex');
+    return {
+        id: `00000000-0000-4000-9000-${String(eventCounter).padStart(12, '0')}`,
+        status: 'completed',
+        channel: 'address',
+        asset: 'USDT',
+        network: 'tron',
+        address: 'TXYZ1234567890',
+        txHash: hash,
+        rate: '1',
+        expected: value,
+        expectedBreakdown: { invoice: value, networkFee: '0', commission: '0', conversionCommission: '0' },
+        afterExpiry: false,
+        received: value,
+        networkFee: { amount: '0', value: '0', paidBy: 'customer' },
+        commission: null,
+        net: null,
+        conversion: null,
+        credited: null,
+        valueCurrency: currency,
+        createdAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+    };
+}
+
+function makeInvoice(id: string, body: CreateInvoiceParams): Invoice {
+    const now = new Date().toISOString();
     return {
         id,
-        accountId: 'acc_test',
-        orderId: body.orderId,
-        amount: body.amount ?? 0,
-        fiatCurrencyCode: body.fiatCurrencyCode,
+        accountId: '00000000-0000-4000-a000-000000000001',
+        reference: body.reference ?? null,
+        number: body.number ?? null,
+        status: 'created',
+        statusReason: null,
+        amount: body.amount ?? '0',
+        currency: body.currency,
+        paid: '0',
+        due: body.amount ?? '0',
+        overpaid: '0',
+        commissionPaidBy: body.commissionPaidBy ?? 'merchant',
+        underpaymentTolerance: '0.001',
+        description: body.description ?? null,
         items: [],
-        status: 'created' as InvoiceStatus,
-        description: body.description,
-        number: body.number,
-        webhookUrl: body.webhookUrl,
-        successUrl: body.successUrl,
-        failedUrl: body.failedUrl,
-        returnUrl: body.returnUrl,
-        customPayload: body.customPayload,
+        customerId: null,
+        metadata: body.metadata ?? {},
+        urls: {
+            payment: `https://sandbox-payments.cryptonly.net/invoice/token_${id}`,
+            x402: null,
+            webhook: body.urls?.webhook ?? null,
+            success: body.urls?.success ?? null,
+            failure: body.urls?.failure ?? null,
+            return: body.urls?.return ?? null,
+        },
+        payments: [],
+        createdVia: 'api',
+        apiVersion: 2,
         expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        createdAt: new Date().toISOString(),
-        paymentPageUrl: `https://sandbox-payments.cryptonly.net/invoice/token_${id}`,
+        paidAt: null,
+        createdAt: now,
+        updatedAt: now,
     };
 }
 
@@ -114,24 +207,51 @@ export interface WebhookOptions {
     port: number;
     channelToken: string;
     paymentMethodId: string;
+    /** A signature header to send instead of the right one; null sends none. */
     signature?: string | null;
     event?: string;
+    /** A test webhook, as the dashboard sends. */
+    test?: boolean;
+    /** Send the body and signature of an API v1 webhook. */
+    v1?: boolean;
+    /** Send this body as it is. */
+    rawBody?: string;
+}
+
+/** Signs a body like Cryptonly does for API v2: `t=<unix time>,v1=<HMAC of "t.body">`. */
+export function signV2(body: string, key = SIGNING_KEY, time = Math.floor(Date.now() / 1000)): string {
+    const signature = createHmac('sha256', key).update(`${time}.${body}`).digest('hex');
+    return `t=${time},v1=${signature}`;
 }
 
 /** Posts a webhook for the invoice, signed like Cryptonly does unless told otherwise. */
 export async function sendWebhook(invoice: Invoice, options: WebhookOptions): Promise<Response> {
-    const body = JSON.stringify({
-        event: options.event ?? 'invoice.statusChanged',
-        data: invoice,
-        timestamp: new Date().toISOString(),
-    });
+    let body: string;
+    let signature: string;
+    if (options.v1) {
+        body = JSON.stringify({
+            event: options.event ?? 'invoice.statusChanged',
+            data: { id: invoice.id, status: invoice.status },
+            timestamp: new Date().toISOString(),
+        });
+        signature = createHmac('sha256', SIGNING_KEY).update(body).digest('hex');
+    } else {
+        body =
+            options.rawBody ??
+            JSON.stringify({
+                id: `evt_${++eventCounter}`,
+                event: options.event ?? 'invoice.statusChanged',
+                apiVersion: 2,
+                test: options.test ?? false,
+                createdAt: new Date().toISOString(),
+                data: { previousStatus: 'created', invoice },
+            });
+        signature = signV2(body);
+    }
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    const signature =
-        options.signature === undefined
-            ? createHmac('sha256', SIGNING_KEY).update(body).digest('hex')
-            : options.signature;
-    if (signature !== null) {
-        headers['x-webhook-signature'] = signature;
+    const header = options.signature === undefined ? signature : options.signature;
+    if (header !== null) {
+        headers['x-webhook-signature'] = header;
     }
     return fetch(
         `http://localhost:${options.port}/payments/cryptonly/${options.channelToken}/${options.paymentMethodId}`,

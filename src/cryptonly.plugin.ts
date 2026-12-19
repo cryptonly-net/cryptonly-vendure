@@ -7,7 +7,7 @@ import { cryptonlyPaymentMethodHandler, setCryptonlySecretsEncrypted } from './c
 import { CryptonlyService } from './cryptonly.service';
 import { rawBodyMiddleware } from './raw-body.middleware';
 import type { CryptonlyPluginOptions } from './types';
-import { isPublicHttpsUrl, supportsSecretArgs } from './utils';
+import { isHttpUrl, isPublicHttpsUrl, supportsSecretArgs } from './utils';
 
 /**
  * @description
@@ -16,7 +16,8 @@ import { isPublicHttpsUrl, supportsSecretArgs } from './utils';
  *
  * - Registers the `cryptonly` payment method handler.
  * - Receives signed invoice webhooks at `/payments/cryptonly/:channelToken/:paymentMethodId`.
- * - Cancels open invoices when an order goes back from `ArrangingPayment`.
+ * - Cancels open invoices that have received nothing when an order goes back from
+ *   `ArrangingPayment`.
  *
  * @category Plugin
  */
@@ -87,7 +88,13 @@ export class CryptonlyPlugin {
                     'For local development, expose the server through a tunnel such as ngrok.',
             );
         }
-        this.options = { ...options, host };
+        const apiBaseUrl = options.apiBaseUrl?.trim().replace(/\/+$/, '') || undefined;
+        if (apiBaseUrl !== undefined && !isHttpUrl(apiBaseUrl)) {
+            throw new Error(
+                `CryptonlyPlugin: "apiBaseUrl" must be an http(s) URL (got "${options.apiBaseUrl}").`,
+            );
+        }
+        this.options = { ...options, host, apiBaseUrl };
         return CryptonlyPlugin;
     }
 }
