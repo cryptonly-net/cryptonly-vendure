@@ -1,4 +1,11 @@
-import { Cryptonly, CryptonlyApiError, verifyInvoiceWebhook, type Invoice } from '@cryptonly/sdk';
+import {
+    Cryptonly,
+    CryptonlyApiError,
+    EVENT_INVOICE_STATUS_CHANGED,
+    verifyWebhook,
+    type CreateInvoiceParams,
+    type Invoice,
+} from '@cryptonly/sdk';
 import { Inject, Injectable } from '@nestjs/common';
 import {
     ChannelNotFoundError,
@@ -25,25 +32,32 @@ import type { PaymentState } from '@vendure/core';
 import type { Request } from 'express';
 
 import {
+    API_MAX_RETRIES,
+    API_TIMEOUT_MS,
+    APP_NAME,
     CRYPTONLY_HANDLER_CODE,
     CRYPTONLY_PLUGIN_OPTIONS,
     loggerCtx,
     MAX_EXPIRES_IN_MINUTES,
     MIN_EXPIRES_IN_MINUTES,
+    PLUGIN_VERSION,
 } from './constants';
 import type { CryptonlyHandlerArgs } from './cryptonly-args';
 import type { CryptonlyPaymentMethodHandler } from './cryptonly.handler';
 import type { CryptonlyMethodArgs, CryptonlyPluginOptions } from './types';
 import {
-    buildCustomPayload,
-    buildInvoiceOrderId,
+    buildInvoiceMetadata,
+    buildInvoiceReference,
     buildWebhookUrl,
     errorMessage,
     fillUrlTemplate,
+    hasReceivedFunds,
     invoiceOutcome,
     invoiceSnapshot,
+    normalizeCommissionPaidBy,
     normalizeCurrencyCode,
-    parseCustomPayload,
+    parseInvoiceMetadata,
+    publicInvoiceFields,
     toMajorUnits,
 } from './utils';
 
@@ -78,6 +92,10 @@ export class CryptonlyService {
         return new Cryptonly({
             apiKey: args.apiKey,
             sandbox: Boolean(args.sandbox),
+            baseUrl: this.options.apiBaseUrl || undefined,
+            timeout: API_TIMEOUT_MS,
+            maxRetries: API_MAX_RETRIES,
+            appInfo: { name: APP_NAME, version: PLUGIN_VERSION },
         });
     }
 
@@ -102,7 +120,7 @@ export class CryptonlyService {
             const open = order.payments?.find(p => p.method === method.code && p.state === 'Created');
             return fail(
                 open
-                    ? 'This order already has an open Cryptonly invoice. Send the customer to its paymentPageUrl, or move the order back to AddingItems to start a new one.'
+                    ? 'This order already has an open Cryptonly invoice. Send the customer to its paymentPageUrl. Moving the order back to AddingItems cancels the invoice, unless it has received funds.'
                     : 'The order has nothing left to pay.',
             );
         }
@@ -118,27 +136,33 @@ export class CryptonlyService {
             );
         }
 
-        const returnUrl = fillUrlTemplate(args.returnUrl, order.code);
-        let invoice: Invoice & { paymentPageUrl: string };
+        let invoice: Invoice;
         try {
-            invoice = await this.client(args).invoice.create({
+            const returnUrl = fillUrlTemplate(args.returnUrl, order.code);
+            const params: CreateInvoiceParams = {
                 amount: toMajorUnits(amount, this.moneyPrecision()),
-                fiatCurrencyCode: normalizeCurrencyCode(order.currencyCode),
-                orderId: buildInvoiceOrderId(order.code),
+                currency: normalizeCurrencyCode(order.currencyCode),
+                reference: buildInvoiceReference(order.code),
                 number: order.code,
                 description: `Order ${order.code}`,
-                webhookUrl: buildWebhookUrl(this.options.host, ctx.channel.token, method.id),
-                // One storefront page handles every outcome.
-                returnUrl,
-                successUrl: returnUrl,
-                failedUrl: returnUrl,
+                urls: {
+                    webhook: buildWebhookUrl(this.options.host, ctx.channel.token, method.id),
+                    // One storefront page handles every outcome.
+                    return: returnUrl,
+                    success: returnUrl,
+                    failure: returnUrl,
+                },
                 expiresInMinutes: args.expiresInMinutes,
-                customPayload: buildCustomPayload({
+                metadata: buildInvoiceMetadata({
                     orderCode: order.code,
                     channelToken: ctx.channel.token,
                     paymentMethodId: String(method.id),
                 }),
-            });
+            };
+            if (args.commissionPaidBy) {
+                params.commissionPaidBy = args.commissionPaidBy;
+            }
+            invoice = await this.createInvoice(this.client(args), params, order.code);
         } catch (e) {
             Logger.warn(`Could not create an invoice for order ${order.code}: ${errorMessage(e)}`, loggerCtx);
             return fail(`Cryptonly: ${apiErrorMessage(e)}`);
@@ -152,13 +176,27 @@ export class CryptonlyService {
             metadata: {
                 ...invoiceSnapshot(invoice),
                 sandbox: args.sandbox,
-                public: {
-                    paymentPageUrl: invoice.paymentPageUrl,
-                    invoiceId: invoice.id,
-                    expiresAt: invoice.expiresAt,
-                },
+                public: publicInvoiceFields(invoice),
             },
         };
+    }
+
+    /**
+     * The reference carries a time suffix, so it is taken only when two invoices of an order are
+     * created within the same millisecond. One more attempt under the next suffix settles that.
+     */
+    private async createInvoice(client: Cryptonly, params: CreateInvoiceParams, orderCode: string) {
+        try {
+            return await client.invoices.create(params);
+        } catch (e) {
+            if (!isApiError(e, 'invoice.referenceTaken')) {
+                throw e;
+            }
+            return client.invoices.create({
+                ...params,
+                reference: buildInvoiceReference(orderCode, Date.now() + 1),
+            });
+        }
     }
 
     /**
@@ -175,8 +213,8 @@ export class CryptonlyService {
         const args = normalizeArgs(rawArgs);
         // A temporary API error is thrown rather than returned: a failed settlement would move the
         // payment to `Error`, which cannot be settled any more.
-        const invoice = await this.client(args).invoice.get({ id: payment.transactionId });
-        const metadata = invoiceSnapshot(invoice);
+        const invoice = await this.client(args).invoices.get(payment.transactionId);
+        const metadata = paymentMetadata(invoice);
         if (invoiceOutcome(invoice.status) === 'settle') {
             return { success: true, metadata };
         }
@@ -189,8 +227,9 @@ export class CryptonlyService {
     }
 
     /**
-     * Cancels the invoice of a pending payment. A payment whose invoice has already received
-     * funds is not cancelled.
+     * Cancels the invoice of a pending payment. A payment whose invoice has received funds, in
+     * full or in part, or has a payment on its way, is not cancelled: a partly paid invoice waits
+     * for the rest on the same payment page.
      *
      * @internal Called by the payment method handler.
      */
@@ -202,24 +241,33 @@ export class CryptonlyService {
         if (payment.state !== 'Created' || payment.metadata?.invoiceClosed === true) {
             return { success: true };
         }
-        const args = normalizeArgs(rawArgs);
-        const client = this.client(args);
+        const refuse = (invoice: Invoice | undefined): CancelPaymentErrorResult => ({
+            success: false,
+            state: payment.state as Exclude<PaymentState, 'Cancelled'>,
+            errorMessage: invoice
+                ? `The Cryptonly invoice is ${invoice.status} and has received funds, so it was not cancelled.`
+                : 'The Cryptonly invoice has received funds, so it was not cancelled.',
+            metadata: invoice ? paymentMetadata(invoice) : undefined,
+        });
+
+        let client: Cryptonly | undefined;
         try {
-            const invoice = await client.invoice.get({ id: payment.transactionId });
-            const outcome = invoiceOutcome(invoice.status);
-            if (outcome === 'settle' || outcome === 'review') {
-                return {
-                    success: false,
-                    state: payment.state as Exclude<PaymentState, 'Cancelled'>,
-                    errorMessage: `The Cryptonly invoice is ${invoice.status} and has received funds, so it was not cancelled.`,
-                    metadata: invoiceSnapshot(invoice),
-                };
+            client = this.client(normalizeArgs(rawArgs));
+            const invoice = await client.invoices.get(payment.transactionId);
+            if (hasReceivedFunds(invoice)) {
+                return refuse(invoice);
             }
-            if (outcome !== 'decline') {
-                await client.invoice.cancel({ id: payment.transactionId });
-            }
-            return { success: true, metadata: { invoiceClosed: true } };
+            const closed =
+                invoiceOutcome(invoice.status) === 'decline'
+                    ? invoice
+                    : await client.invoices.cancel(payment.transactionId);
+            return { success: true, metadata: { ...paymentMetadata(closed), invoiceClosed: true } };
         } catch (e) {
+            if (isApiError(e, 'invoice.cannotCancel')) {
+                // A payment arrived between the lookup and the cancel.
+                const latest = await client?.invoices.get(payment.transactionId).catch(() => undefined);
+                return refuse(latest);
+            }
             // The payment is cancelled in Vendure regardless. Should the invoice still be paid
             // later, the webhook flags the payment for review instead of settling it.
             Logger.warn(`Could not cancel invoice ${payment.transactionId}: ${errorMessage(e)}`, loggerCtx);
@@ -231,7 +279,8 @@ export class CryptonlyService {
      * @description
      * Cancels the pending Cryptonly payments of an order, so that a new checkout attempt starts
      * with a fresh invoice for the current order total. The plugin calls this when an order
-     * leaves `ArrangingPayment` unpaid.
+     * leaves `ArrangingPayment` unpaid. A payment whose invoice has received funds stays
+     * `Created`: the customer can pay the rest of a short payment on the same payment page.
      */
     async cancelOpenPayments(ctx: RequestContext, orderId: ID): Promise<void> {
         const payments = await this.orderService.getOrderPayments(ctx, orderId);
@@ -288,42 +337,58 @@ export class CryptonlyService {
         if (!rawBody || rawBody.length === 0) {
             return { status: 400, message: 'Empty body' };
         }
-        const verification = verifyInvoiceWebhook(rawBody, signature, args.webhookSigningKey);
+        if (!args.webhookSigningKey) {
+            Logger.warn(`Payment method ${method.code} has no webhook signing key`, loggerCtx);
+            return { status: 400, message: 'Invalid signature' };
+        }
+        const verification = verifyWebhook(rawBody, signature, args.webhookSigningKey);
         if (!verification.ok) {
-            if (verification.reason === 'wrong_event') {
-                return { status: 200, message: 'Ignored' };
-            }
             Logger.warn(
                 `Rejected webhook for payment method ${method.code}: ${verification.reason}`,
                 loggerCtx,
             );
             return verification.reason === 'invalid_json'
                 ? { status: 400, message: 'Invalid body' }
-                : { status: 401, message: 'Invalid signature' };
+                : { status: 400, message: 'Invalid signature' };
         }
-
-        const notified = verification.envelope.data;
-        const payload = parseCustomPayload(notified.customPayload);
-        if (
-            !payload ||
-            payload.channelToken !== channelToken ||
-            payload.paymentMethodId !== String(method.id)
-        ) {
-            Logger.warn(
-                `Webhook for invoice ${notified.id} does not belong to this endpoint, ignored`,
-                loggerCtx,
-            );
+        if (verification.version !== 2) {
+            // Invoices of this plugin are created through API v2 and send v2 webhooks only.
+            return { status: 200, message: 'Ignored' };
+        }
+        const { event } = verification;
+        if (event.test === true) {
+            Logger.info(`Test webhook received for payment method ${method.code}`, loggerCtx);
+            return { status: 200, message: 'Ok' };
+        }
+        if (event.event !== EVENT_INVOICE_STATUS_CHANGED) {
+            return { status: 200, message: 'Ignored' };
+        }
+        const invoiceId = event.data?.invoice?.id;
+        if (typeof invoiceId !== 'string' || !invoiceId) {
             return { status: 200, message: 'Ignored' };
         }
 
-        // The signed payload is a snapshot; act on the invoice's current status, which also makes
+        // The signed event is a snapshot; act on the invoice's current status, which also makes
         // late or out-of-order deliveries harmless.
         let invoice: Invoice;
         try {
-            invoice = await this.client(args).invoice.get({ id: notified.id });
+            invoice = await this.client(args).invoices.get(invoiceId);
         } catch (e) {
-            Logger.error(`Could not fetch invoice ${notified.id}: ${errorMessage(e)}`, loggerCtx);
+            if (isApiError(e, 'invoice.notFound')) {
+                Logger.warn(`Invoice ${invoiceId} is not in this Cryptonly account, ignored`, loggerCtx);
+                return { status: 200, message: 'Ignored' };
+            }
+            Logger.error(`Could not fetch invoice ${invoiceId}: ${errorMessage(e)}`, loggerCtx);
             return { status: 503, message: 'Invoice lookup failed' };
+        }
+
+        const owner = parseInvoiceMetadata(invoice.metadata);
+        if (!owner || owner.channelToken !== channelToken || owner.paymentMethodId !== String(method.id)) {
+            Logger.warn(
+                `Webhook for invoice ${invoice.id} does not belong to this endpoint, ignored`,
+                loggerCtx,
+            );
+            return { status: 200, message: 'Ignored' };
         }
 
         try {
@@ -358,23 +423,29 @@ export class CryptonlyService {
                 relations: ['order'],
             });
             const orderCode = payment.order.code;
-            const snapshot = invoiceSnapshot(invoice);
+            const metadata = paymentMetadata(invoice, payment.metadata);
 
             switch (invoiceOutcome(invoice.status)) {
                 case 'settle': {
                     if (payment.state === 'Settled') {
-                        await this.saveMetadata(ctx, payment, snapshot);
+                        await this.saveMetadata(ctx, payment, metadata);
                         return;
                     }
-                    if (payment.state !== 'Created' && payment.state !== 'Authorized') {
+                    const blocker =
+                        payment.state !== 'Created' && payment.state !== 'Authorized'
+                            ? `the payment was ${payment.state}`
+                            : payment.order.state === 'Cancelled'
+                              ? 'the order was cancelled'
+                              : undefined;
+                    if (blocker) {
                         Logger.error(
-                            `Invoice ${invoice.id} of order ${orderCode} is ${invoice.status}, but its payment is ${payment.state}. Review it in the Cryptonly dashboard.`,
+                            `Invoice ${invoice.id} of order ${orderCode} is ${invoice.status}, but ${blocker}. Review it in the Cryptonly dashboard.`,
                             loggerCtx,
                         );
                         await this.saveMetadata(ctx, payment, {
-                            ...snapshot,
+                            ...metadata,
                             needsReview: true,
-                            reviewReason: `Invoice ${invoice.status} after the payment was ${payment.state}`,
+                            reviewReason: `Invoice ${invoice.status} after ${blocker}`,
                         });
                         return;
                     }
@@ -383,10 +454,11 @@ export class CryptonlyService {
                         throw new Error(resultMessage(result));
                     }
                     Logger.info(`Settled payment for invoice ${invoice.id} (order ${orderCode})`, loggerCtx);
+                    await this.placeReopenedOrder(ctx, orderId, orderCode);
                     return;
                 }
                 case 'decline': {
-                    await this.saveMetadata(ctx, payment, { ...snapshot, invoiceClosed: true });
+                    await this.saveMetadata(ctx, payment, { ...metadata, invoiceClosed: true });
                     if (payment.state !== 'Created') {
                         return;
                     }
@@ -424,17 +496,40 @@ export class CryptonlyService {
                         loggerCtx,
                     );
                     await this.saveMetadata(ctx, payment, {
-                        ...snapshot,
+                        ...metadata,
                         needsReview: true,
                         reviewReason: `Invoice ${invoice.status}`,
                     });
                     return;
                 }
                 default:
-                    await this.saveMetadata(ctx, payment, snapshot);
+                    await this.saveMetadata(ctx, payment, metadata);
             }
         });
         return { status: 200, message: 'Ok' };
+    }
+
+    /**
+     * A partly paid invoice keeps its payment when the order goes back to `AddingItems`. Once the
+     * rest is paid and the payment settled, the order is placed: it goes through
+     * `ArrangingPayment` to `PaymentSettled`, or waits in `ArrangingPayment` for the rest when
+     * the cart grew in the meantime.
+     */
+    private async placeReopenedOrder(ctx: RequestContext, orderId: ID, orderCode: string): Promise<void> {
+        const order = await this.orderService.findOne(ctx, orderId);
+        if (order?.state !== 'AddingItems') {
+            return;
+        }
+        for (const state of ['ArrangingPayment', 'PaymentSettled'] as const) {
+            const result = await this.orderService.transitionToState(ctx, orderId, state);
+            if (isGraphQlErrorResult(result)) {
+                Logger.warn(
+                    `Order ${orderCode} was not moved to ${state}: ${result.transitionError}`,
+                    loggerCtx,
+                );
+                return;
+            }
+        }
     }
 
     private async saveMetadata(ctx: RequestContext, payment: Payment, values: Record<string, unknown>) {
@@ -474,6 +569,17 @@ export class CryptonlyService {
     }
 }
 
+/**
+ * The invoice as payment metadata: the admin-only snapshot, and the public fields merged into
+ * the ones the payment already has.
+ */
+function paymentMetadata(invoice: Invoice, current?: Record<string, any>): Record<string, unknown> {
+    return {
+        ...invoiceSnapshot(invoice),
+        public: { ...current?.public, ...publicInvoiceFields(invoice) },
+    };
+}
+
 function normalizeArgs(args: Partial<CryptonlyHandlerArgs>): CryptonlyMethodArgs {
     const expires = Number(args.expiresInMinutes);
     return {
@@ -482,7 +588,12 @@ function normalizeArgs(args: Partial<CryptonlyHandlerArgs>): CryptonlyMethodArgs
         sandbox: args.sandbox === true,
         expiresInMinutes: Number.isFinite(expires) && expires > 0 ? expires : undefined,
         returnUrl: args.returnUrl || undefined,
+        commissionPaidBy: normalizeCommissionPaidBy(args.commissionPaidBy),
     };
+}
+
+function isApiError(e: unknown, code: string): e is CryptonlyApiError {
+    return e instanceof CryptonlyApiError && e.code === code;
 }
 
 function resultMessage(result: { message: string; paymentErrorMessage?: string }): string {

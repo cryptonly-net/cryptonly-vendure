@@ -11,7 +11,8 @@ let cryptonlyService: CryptonlyService;
  * paid, either because the customer went back to the cart or because the order was cancelled.
  * Vendure counts a pending payment towards the order total, so without this a new checkout
  * attempt would have nothing left to pay, and the old invoice could still be paid for an
- * outdated total.
+ * outdated total. An invoice that has received funds is kept, with its payment: the customer
+ * can pay the rest of a short payment on the same payment page.
  */
 export const cryptonlyOrderProcess: OrderProcess<string> = {
     init(injector: Injector) {

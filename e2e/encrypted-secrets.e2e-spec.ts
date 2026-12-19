@@ -25,6 +25,7 @@ import { ACTIVE_CHANNEL, ADD_PAYMENT, ADMIN_ORDER, CREATE_PAYMENT_METHOD } from 
 import {
     API_KEY,
     checkoutToArrangingPayment,
+    fullPayment,
     internalId,
     invoices,
     mockCreateInvoice,
@@ -107,14 +108,15 @@ describe('Cryptonly plugin with encrypted secrets', () => {
 
     it('uses the decrypted credentials for invoices and webhooks', async () => {
         await checkoutToArrangingPayment(shopClient);
-        // the mock only matches the plain API key in the request header
+        // the mocks only match the plain API key in the Authorization header
         const created = mockCreateInvoice();
         const { addPaymentToOrder } = await shopClient.query(ADD_PAYMENT, {
             input: { method: 'cryptonly', metadata: {} },
         });
         expect(addPaymentToOrder.payments[0].state).toBe('Created');
 
-        mockGetInvoice(created.id, 'paid', 2);
+        mockGetInvoice(created.id, fullPayment(created.id), 2);
+        // signed with the plain signing key
         const res = await sendWebhook(invoices.get(created.id)!, {
             port: PORT,
             channelToken,

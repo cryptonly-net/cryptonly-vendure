@@ -1,3 +1,4 @@
+import type { FeePayer } from '@cryptonly/sdk';
 import type { Request } from 'express';
 
 /**
@@ -29,6 +30,14 @@ export interface CryptonlyPluginOptions {
      * @default false
      */
     encryptSecrets?: boolean;
+    /**
+     * @description
+     * Another Cryptonly API host, for example a local one during development. When it is set,
+     * the payment method's Sandbox mode no longer picks the host.
+     *
+     * @default the Cryptonly API, or its sandbox in Sandbox mode
+     */
+    apiBaseUrl?: string;
 }
 
 /** Payment method args after they have been read from the PaymentMethod. */
@@ -38,10 +47,12 @@ export interface CryptonlyMethodArgs {
     sandbox: boolean;
     expiresInMinutes?: number;
     returnUrl?: string;
+    /** Who pays the Cryptonly commission; undefined leaves it to the account setting. */
+    commissionPaidBy?: FeePayer;
 }
 
-/** Links an invoice back to the Vendure payment that created it. */
-export interface CryptonlyCustomPayload {
+/** The invoice `metadata` that links an invoice back to the Vendure payment that created it. */
+export interface CryptonlyInvoiceMetadata {
     orderCode: string;
     channelToken: string;
     paymentMethodId: string;
@@ -53,8 +64,10 @@ export type RequestWithRawBody = Request & { rawBody?: Buffer };
  * What the plugin does with a payment for a given invoice status.
  *
  * - `settle`: the invoice is paid in full (or overpaid)
- * - `decline`: the invoice can no longer be paid
- * - `review`: funds may have arrived, but not as expected; a merchant has to decide
- * - `pending`: nothing to do yet
+ * - `decline`: the invoice can no longer be paid and received nothing
+ * - `review`: funds arrived, but not as expected (short and final, or held by a compliance
+ *   review); a merchant has to decide
+ * - `pending`: nothing to do yet, including a short payment whose rest the customer can still
+ *   pay on the same payment page
  */
 export type InvoiceOutcome = 'settle' | 'decline' | 'review' | 'pending';

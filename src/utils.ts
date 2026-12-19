@@ -1,19 +1,24 @@
-import { InvoiceStatus, type Invoice } from '@cryptonly/sdk';
+import { InvoiceStatus, type FeePayer, type Invoice, type Metadata } from '@cryptonly/sdk';
 
-import type { CryptonlyCustomPayload, InvoiceOutcome } from './types';
+import type { CryptonlyInvoiceMetadata, InvoiceOutcome } from './types';
 
 /**
- * Converts an integer amount in minor units (as stored by Vendure) to the decimal amount
- * Cryptonly expects, e.g. `12345` with precision 2 becomes `123.45`.
+ * Converts an integer amount in minor units (as stored by Vendure) to the exact decimal string
+ * Cryptonly expects, e.g. `12345` with precision 2 becomes `"123.45"`. Trailing zeros of the
+ * fraction are dropped (`12300` becomes `"123"`), so the amount also fits currencies that
+ * Cryptonly prices without decimals, such as JPY.
  */
-export function toMajorUnits(amount: number, precision: number): number {
-    if (!Number.isInteger(amount) || amount < 0) {
+export function toMajorUnits(amount: number, precision: number): string {
+    if (!Number.isSafeInteger(amount) || amount < 0) {
         throw new Error(`Invalid amount: ${amount}`);
     }
     if (!Number.isInteger(precision) || precision < 0) {
         throw new Error(`Invalid money precision: ${precision}`);
     }
-    return Number((amount / 10 ** precision).toFixed(precision));
+    const digits = String(amount).padStart(precision + 1, '0');
+    const whole = digits.slice(0, digits.length - precision);
+    const fraction = digits.slice(digits.length - precision).replace(/0+$/, '');
+    return fraction ? `${whole}.${fraction}` : whole;
 }
 
 export function normalizeCurrencyCode(code: string | undefined): string {
@@ -48,6 +53,16 @@ export function isPublicHttpsUrl(url: string): boolean {
     return /\.[a-z]{2,}$/i.test(host);
 }
 
+/** Whether the value is an absolute `http://` or `https://` URL. */
+export function isHttpUrl(url: string): boolean {
+    try {
+        const { protocol } = new URL((url || '').trim());
+        return protocol === 'https:' || protocol === 'http:';
+    } catch {
+        return false;
+    }
+}
+
 export function buildWebhookUrl(
     host: string,
     channelToken: string,
@@ -69,38 +84,43 @@ export function fillUrlTemplate(template: string | undefined, orderCode: string)
 }
 
 /**
- * Cryptonly requires a unique `orderId` per invoice. A Vendure order can need more than one
+ * A Cryptonly `reference` is unique within the account. A Vendure order can need more than one
  * invoice (for example after the first one expired), so a short time-based suffix is added.
  */
-export function buildInvoiceOrderId(orderCode: string, now: number = Date.now()): string {
+export function buildInvoiceReference(orderCode: string, now: number = Date.now()): string {
     return `${orderCode}-${now.toString(36)}`;
 }
 
-export function buildCustomPayload(payload: CryptonlyCustomPayload): string {
-    return JSON.stringify(payload);
+export function buildInvoiceMetadata(values: CryptonlyInvoiceMetadata): Metadata {
+    return {
+        orderCode: values.orderCode,
+        channelToken: values.channelToken,
+        paymentMethodId: values.paymentMethodId,
+    };
 }
 
-export function parseCustomPayload(value: string | null | undefined): CryptonlyCustomPayload | undefined {
-    if (!value) {
+/** Reads the metadata this plugin put on an invoice; undefined for any other invoice. */
+export function parseInvoiceMetadata(
+    metadata: Metadata | null | undefined,
+): CryptonlyInvoiceMetadata | undefined {
+    if (
+        !metadata ||
+        typeof metadata.orderCode !== 'string' ||
+        typeof metadata.channelToken !== 'string' ||
+        typeof metadata.paymentMethodId !== 'string'
+    ) {
         return undefined;
     }
-    try {
-        const parsed = JSON.parse(value) as Partial<CryptonlyCustomPayload>;
-        if (
-            typeof parsed.orderCode === 'string' &&
-            typeof parsed.channelToken === 'string' &&
-            typeof parsed.paymentMethodId === 'string'
-        ) {
-            return {
-                orderCode: parsed.orderCode,
-                channelToken: parsed.channelToken,
-                paymentMethodId: parsed.paymentMethodId,
-            };
-        }
-    } catch {
-        // not a payload created by this plugin
-    }
-    return undefined;
+    return {
+        orderCode: metadata.orderCode,
+        channelToken: metadata.channelToken,
+        paymentMethodId: metadata.paymentMethodId,
+    };
+}
+
+/** The `commissionPaidBy` arg as the API takes it; undefined leaves it to the account setting. */
+export function normalizeCommissionPaidBy(value: unknown): FeePayer | undefined {
+    return value === 'merchant' || value === 'customer' ? value : undefined;
 }
 
 export function invoiceOutcome(status: InvoiceStatus | string): InvoiceOutcome {
@@ -116,33 +136,68 @@ export function invoiceOutcome(status: InvoiceStatus | string): InvoiceOutcome {
         case InvoiceStatus.SUSPENDED:
             return 'review';
         default:
+            // created, processing, partially_paid_waiting (the customer can pay the rest on the
+            // same payment page) and statuses this version does not know
             return 'pending';
     }
 }
 
+/** Statuses of an invoice that has received a payment, or has one on its way. */
+const FUNDED_STATUSES = new Set<string>([
+    InvoiceStatus.PROCESSING,
+    InvoiceStatus.PARTIALLY_PAID_WAITING,
+    InvoiceStatus.PARTIALLY_PAID,
+    InvoiceStatus.PAID,
+    InvoiceStatus.OVERPAID,
+    InvoiceStatus.SUSPENDED,
+]);
+
+/**
+ * Whether money has arrived on the invoice, or is on its way. Such an invoice must not be
+ * cancelled: a partly paid one waits for the rest on the same payment page.
+ */
+export function hasReceivedFunds(invoice: Pick<Invoice, 'status' | 'payments'>): boolean {
+    return (
+        FUNDED_STATUSES.has(invoice.status) ||
+        (invoice.payments ?? []).some(p => p.status === 'completed' || p.status === 'suspended')
+    );
+}
+
 /** Invoice fields kept in the (admin-only) payment metadata. */
 export function invoiceSnapshot(invoice: Invoice): Record<string, unknown> {
-    const snapshot: Record<string, unknown> = {
+    return {
         invoiceId: invoice.id,
-        invoiceOrderId: invoice.orderId,
-        invoiceStatus: invoice.status,
-        invoiceAmount: invoice.amount,
-        fiatCurrencyCode: invoice.fiatCurrencyCode,
+        reference: invoice.reference,
+        status: invoice.status,
+        amount: invoice.amount,
+        currency: invoice.currency,
+        paid: invoice.paid,
+        due: invoice.due,
+        overpaid: invoice.overpaid,
+        commissionPaidBy: invoice.commissionPaidBy,
         expiresAt: invoice.expiresAt,
+        paidAt: invoice.paidAt,
+        payments: (invoice.payments ?? []).map(p => ({
+            asset: p.asset,
+            network: p.network,
+            txHash: p.txHash,
+            status: p.status,
+        })),
     };
-    const optional: Array<keyof Invoice> = [
-        'cryptoCurrencyCode',
-        'cryptoAmountExpected',
-        'cryptoAmountReceived',
-        'txHash',
-        'paidAt',
-    ];
-    for (const key of optional) {
-        if (invoice[key] != null) {
-            snapshot[key] = invoice[key];
-        }
-    }
-    return snapshot;
+}
+
+/**
+ * Invoice fields the Shop API can read, under `payment.metadata.public`. A storefront sends the
+ * customer to `paymentPageUrl`, also to pay the rest of a short payment (`due`).
+ */
+export function publicInvoiceFields(invoice: Invoice): Record<string, unknown> {
+    return {
+        paymentPageUrl: invoice.urls.payment,
+        invoiceId: invoice.id,
+        expiresAt: invoice.expiresAt,
+        due: invoice.due,
+        status: invoice.status,
+    };
 }
 
 /**
