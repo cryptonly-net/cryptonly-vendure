@@ -56,7 +56,7 @@ export function mockCreateInvoice(): { id: string; body: () => CreateInvoicePara
         })
         .matchHeader('authorization', `Bearer ${API_KEY}`)
         .matchHeader('x-cryptonly-plugin-name', 'vendure')
-        .matchHeader('x-cryptonly-plugin-version', '2.0.0')
+        .matchHeader('x-cryptonly-plugin-version', '2.0.1')
         .reply(201, () => {
             const invoice = makeInvoice(id, received!);
             invoices.set(id, invoice);

@@ -1,6 +1,6 @@
 {
   "name": "@cryptonly/vendure-plugin-cryptonly",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Official Cryptonly crypto payment plugin for Vendure.",
   "author": "Cryptonly",
   "license": "MIT",
@@ -11,7 +11,7 @@
   "bugs": {
     "url": "https://github.com/cryptonly-net/cryptonly-vendure/issues"
   },
-  "homepage": "https://cryptonly.net",
+  "homepage": "https://cryptonly.net/integrations/vendure/",
   "keywords": [
     "vendure",
     "vendure-plugin",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- No code changes. Published again from a new repository, because npm could not find the source commit of 2.0.0.
+- The homepage link on npm opens the plugin's page on cryptonly.net.
+
 ## 2.0.0 (unreleased)
 
 **Breaking:** the plugin now uses the Cryptonly merchant API v2 (`@cryptonly/sdk` 2.2). It needs an API key with the `invoices.create`, `invoices.list` and `invoices.cancel` scopes, and handles only API v2 webhooks. Invoices created by 1.x are not supported.
