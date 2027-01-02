@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2
+
+- A payment held by a Cryptonly compliance review (`suspended`) stays `Created` without `needsReview`. The review ends with `paid`, which settles it, or `failed`, which declines it.
+
 ## 2.0.1
 
 - No code changes. Published again from a new repository, because npm could not find the source commit of 2.0.0.

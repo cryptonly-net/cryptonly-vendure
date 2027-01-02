@@ -164,7 +164,7 @@ describe('invoiceOutcome', () => {
         [InvoiceStatus.EXPIRED, 'decline'],
         [InvoiceStatus.FAILED, 'decline'],
         [InvoiceStatus.PARTIALLY_PAID, 'review'],
-        [InvoiceStatus.SUSPENDED, 'review'],
+        [InvoiceStatus.SUSPENDED, 'pending'],
         [InvoiceStatus.CREATED, 'pending'],
         [InvoiceStatus.PROCESSING, 'pending'],
         [InvoiceStatus.PARTIALLY_PAID_WAITING, 'pending'],

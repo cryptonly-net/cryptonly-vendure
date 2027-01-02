@@ -1,7 +1,7 @@
 export const loggerCtx = 'CryptonlyPlugin';
 
 /** Version of this plugin, sent to the Cryptonly API with every request. Kept in step with package.json. */
-export const PLUGIN_VERSION = '2.0.1';
+export const PLUGIN_VERSION = '2.0.2';
 
 /** How the plugin names itself to the Cryptonly API. */
 export const APP_NAME = 'vendure';

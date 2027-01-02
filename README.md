@@ -102,7 +102,8 @@ Repeat this for every channel that should accept crypto. Webhooks are routed to 
 | `paid`, `overpaid`                          | The payment is **settled** and the order moves to `PaymentSettled`.                                         |
 | `cancelled`, `expired`, `failed`            | The payment is **declined** and the order goes back to `AddingItems`, so the customer can pay again.        |
 | `partially_paid_waiting`, `processing`, `created` | The payment stays `Created`; the invoice details are recorded on it. See [Partial payments](#partial-payments). |
-| `partially_paid`, `suspended`               | The payment stays `Created` and is flagged with `needsReview` in its metadata. Resolve it in your Cryptonly dashboard. |
+| `suspended`                                 | Cryptonly reviews the payment. It stays `Created` until the invoice becomes `paid` or `failed`.            |
+| `partially_paid`                            | The payment stays `Created` and is flagged with `needsReview` in its metadata. Resolve it in your Cryptonly dashboard. |
 
 If the order leaves `ArrangingPayment` without being paid (the customer goes back to the cart, or the order is cancelled), an open invoice that has received nothing is cancelled. The next checkout attempt gets a new invoice for the current total.
 

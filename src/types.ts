@@ -65,9 +65,8 @@ export type RequestWithRawBody = Request & { rawBody?: Buffer };
  *
  * - `settle`: the invoice is paid in full (or overpaid)
  * - `decline`: the invoice can no longer be paid and received nothing
- * - `review`: funds arrived, but not as expected (short and final, or held by a compliance
- *   review); a merchant has to decide
+ * - `review`: less than the amount arrived and nothing more can; a merchant has to decide
  * - `pending`: nothing to do yet, including a short payment whose rest the customer can still
- *   pay on the same payment page
+ *   pay on the same payment page, and a payment held by a compliance review
  */
 export type InvoiceOutcome = 'settle' | 'decline' | 'review' | 'pending';

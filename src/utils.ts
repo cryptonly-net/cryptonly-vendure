@@ -133,11 +133,11 @@ export function invoiceOutcome(status: InvoiceStatus | string): InvoiceOutcome {
         case InvoiceStatus.FAILED:
             return 'decline';
         case InvoiceStatus.PARTIALLY_PAID:
-        case InvoiceStatus.SUSPENDED:
             return 'review';
         default:
-            // created, processing, partially_paid_waiting (the customer can pay the rest on the
-            // same payment page) and statuses this version does not know
+            // created, processing, suspended (a compliance review, which ends paid or failed),
+            // partially_paid_waiting (the customer can pay the rest on the same payment page)
+            // and statuses this version does not know
             return 'pending';
     }
 }
